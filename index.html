@@ -1,0 +1,214 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Opus Round-Trip Test</title>
+<meta name="claude:search" content="A single-page mic test tool that records your voice, encodes it with the browser's native Opus codec, and plays it back so you can judge audio quality after an Opus encode/decode round trip. Looks like a minimal dark recorder card with a big record button, a waveform-style status line, and a playback control. Also called an Opus codec test, voice round-trip tester, or mic quality checker.">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<style>
+  :root {
+    --bg: #f6f5f3;
+    --surface: #ffffff;
+    --text: #1c1b1a;
+    --muted: #6b6864;
+    --accent: #3a6b5c;
+    --accent-ink: #ffffff;
+    --border: #e3e0da;
+    --danger: #a3432f;
+    color-scheme: light;
+    box-sizing: border-box;
+    padding-top: env(safe-area-inset-top, 0px);
+    padding-bottom: env(safe-area-inset-bottom, 0px);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --bg: #15181a;
+      --surface: #1f2326;
+      --text: #ecebe8;
+      --muted: #9a9892;
+      --accent: #6fae99;
+      --accent-ink: #0d1413;
+      --border: #30353a;
+      --danger: #e2806a;
+      color-scheme: dark;
+    }
+  }
+  :root[data-theme="dark"] {
+    --bg: #15181a;
+    --surface: #1f2326;
+    --text: #ecebe8;
+    --muted: #9a9892;
+    --accent: #6fae99;
+    --accent-ink: #0d1413;
+    --border: #30353a;
+    --danger: #e2806a;
+    color-scheme: dark;
+  }
+  html, body { height: 100%; }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 24px;
+  }
+  .card {
+    width: 100%;
+    max-width: 420px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 20px;
+    padding: 28px 24px 24px;
+  }
+  h1 {
+    font-size: 19px;
+    font-weight: 600;
+    margin: 0 0 6px;
+  }
+  p.sub {
+    margin: 0 0 24px;
+    color: var(--muted);
+    font-size: 14px;
+    line-height: 1.5;
+  }
+  .stage {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 16px;
+  }
+  button.record {
+    width: 92px;
+    height: 92px;
+    border-radius: 50%;
+    border: none;
+    background: var(--accent);
+    color: var(--accent-ink);
+    font-size: 15px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: transform 0.15s ease, background 0.2s ease;
+  }
+  button.record:active { transform: scale(0.95); }
+  button.record.recording { background: var(--danger); }
+  button.record:disabled { opacity: 0.5; cursor: not-allowed; }
+  .status {
+    min-height: 20px;
+    font-size: 14px;
+    color: var(--muted);
+    text-align: center;
+  }
+  .details {
+    width: 100%;
+    margin-top: 12px;
+    border-top: 1px solid var(--border);
+    padding-top: 14px;
+    font-size: 13px;
+    color: var(--muted);
+    display: none;
+  }
+  .details.show { display: block; }
+  .details div { display: flex; justify-content: space-between; padding: 3px 0; }
+  .details span.v { color: var(--text); font-weight: 500; }
+  audio { width: 100%; margin-top: 14px; display: none; }
+  audio.show { display: block; }
+  .note {
+    margin-top: 18px;
+    font-size: 12.5px;
+    line-height: 1.5;
+    color: var(--muted);
+    border-top: 1px solid var(--border);
+    padding-top: 14px;
+  }
+</style>
+</head>
+<body>
+  <div class="card">
+    <h1>Opus Round-Trip Test</h1>
+    <p class="sub">Record a short voice clip, encoded with the browser's native Opus codec, then play it back to check what survives the round trip.</p>
+    <div class="stage">
+      <button class="record" id="recBtn">Record</button>
+      <div class="status" id="status">Tap to start</div>
+      <audio id="player" controls></audio>
+      <div class="details" id="details">
+        <div>Codec used <span class="v" id="codec">–</span></div>
+        <div>Duration <span class="v" id="dur">–</span></div>
+        <div>Encoded size <span class="v" id="size">–</span></div>
+      </div>
+    </div>
+    <div class="note" id="note">This tests the browser's own Opus encoder/decoder, not the raw 16kHz/60ms frame format a device firmware uses, and not whether Opus runs inside a Cloudflare Worker — it only checks that voice survives an Opus round trip cleanly.</div>
+  </div>
+
+<script>
+(() => {
+  const btn = document.getElementById('recBtn');
+  const status = document.getElementById('status');
+  const player = document.getElementById('player');
+  const details = document.getElementById('details');
+  const codecEl = document.getElementById('codec');
+  const durEl = document.getElementById('dur');
+  const sizeEl = document.getElementById('size');
+  const note = document.getElementById('note');
+
+  let mediaRecorder = null;
+  let chunks = [];
+  let startTime = 0;
+  let recording = false;
+
+  const candidates = [
+    'audio/webm;codecs=opus',
+    'audio/ogg;codecs=opus',
+    'audio/mp4;codecs=opus'
+  ];
+  const mimeType = candidates.find(t => window.MediaRecorder && MediaRecorder.isTypeSupported(t));
+
+  if (!mimeType) {
+    status.textContent = 'This browser has no native Opus recorder available.';
+    btn.disabled = true;
+    return;
+  }
+
+  btn.addEventListener('click', async () => {
+    if (!recording) {
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        chunks = [];
+        mediaRecorder = new MediaRecorder(stream, { mimeType });
+        mediaRecorder.ondataavailable = (e) => { if (e.data.size > 0) chunks.push(e.data); };
+        mediaRecorder.onstop = () => {
+          stream.getTracks().forEach(t => t.stop());
+          const blob = new Blob(chunks, { type: mimeType });
+          const url = URL.createObjectURL(blob);
+          player.src = url;
+          player.classList.add('show');
+          const seconds = ((Date.now() - startTime) / 1000).toFixed(1);
+          codecEl.textContent = mimeType.split(';')[0];
+          durEl.textContent = seconds + 's';
+          sizeEl.textContent = (blob.size / 1024).toFixed(1) + ' KB';
+          details.classList.add('show');
+          status.textContent = 'Encoded and decoded — press play to compare.';
+        };
+        mediaRecorder.start();
+        startTime = Date.now();
+        recording = true;
+        btn.textContent = 'Stop';
+        btn.classList.add('recording');
+        status.textContent = 'Recording… tap to stop';
+      } catch (err) {
+        status.textContent = 'Microphone access was denied or unavailable.';
+      }
+    } else {
+      mediaRecorder.stop();
+      recording = false;
+      btn.textContent = 'Record';
+      btn.classList.remove('recording');
+    }
+  });
+})();
+</script>
+</body>
+</html>
